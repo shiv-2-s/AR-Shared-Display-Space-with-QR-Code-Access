@@ -1,138 +1,103 @@
-using UnityEngine;
 using Mirror;
+using UnityEngine;
+
+public struct Placement
+{
+    public bool active;
+    public string model;
+    public Vector3 position;
+    public Quaternion rotation;
+    public Vector3 scale;
+}
 
 public class QRNetworkSync : NetworkBehaviour
 {
-    [SyncVar] private Vector3 syncedPosition;
-    [SyncVar] private Quaternion syncedRotation;
-    [SyncVar] private Vector3 syncedScale;
+    // A SyncVar (not an RPC) so that phones joining late also receive the model.
+    [SyncVar(hook = nameof(OnPlacementChanged))]
+    private Placement placement;
 
-    private GameObject syncedObject;   // Pivot on both sides
+    private GameObject hostObject;
+    private GameObject clientObject;
+    private string clientModel;
 
-    [SyncVar(hook = nameof(OnModelChanged))]
-    private string syncedModelName;
-
-    // =========================
-    // 🔄 SYNC LOOP
-    // =========================
-    void Update()
+    public static GameObject CreatePivot(GameObject prefab, Vector3 position, Quaternion rotation)
     {
-        // 🔥 HOST sends live updates
-        if (isServer && syncedObject != null)
-        {
-            syncedPosition = syncedObject.transform.position;
-            syncedRotation = syncedObject.transform.rotation;
-            syncedScale = syncedObject.transform.localScale;
-        }
-
-        // 🔥 CLIENT applies updates
-        if (!isServer && syncedObject != null)
-        {
-            syncedObject.transform.position = syncedPosition;
-            syncedObject.transform.rotation = syncedRotation;
-            syncedObject.transform.localScale = syncedScale;
-        }
-    }
-
-    // =========================
-    // 🔥 HOST SEND PLACEMENT
-    // =========================
-    public void SendPlacement(GameObject obj)
-    {
-        if (!isServer) return;
-
-        syncedObject = obj;
-
-        string modelName = obj.transform.GetChild(0).name.Replace("(Clone)", "").Trim();
-
-        CmdSpawnObject(
-            obj.transform.position,
-            obj.transform.rotation,
-            obj.transform.localScale,
-            modelName
-        );
-    }
-
-    // =========================
-    // 🔥 COMMAND
-    // =========================
-    [Command]
-    void CmdSpawnObject(Vector3 pos, Quaternion rot, Vector3 scale, string modelName)
-    {
-        RpcSpawnObject(pos, rot, scale, modelName);
-    }
-
-    // =========================
-    // 🔥 CLIENT SPAWN (FIXED)
-    // =========================
-    [ClientRpc]
-    void RpcSpawnObject(Vector3 pos, Quaternion rot, Vector3 scale, string modelName)
-    {
-        if (isServer) return;
-
-        Debug.Log("🔥 CLIENT SPAWN RECEIVED");
-
-        GameObject prefab = Resources.Load<GameObject>(modelName);
-
-        if (prefab == null)
-        {
-            Debug.LogError("❌ Model NOT found: " + modelName);
-            return;
-        }
-
-        // 🔥 CREATE SAME PIVOT
         GameObject pivot = new GameObject("Pivot");
-        pivot.transform.position = pos;
-        pivot.transform.rotation = rot;
+        pivot.transform.SetPositionAndRotation(position, rotation);
 
-        // 🔥 SPAWN MODEL AS CHILD
         GameObject model = Instantiate(prefab, pivot.transform);
         model.transform.localPosition = Vector3.zero;
         model.transform.localRotation = Quaternion.identity;
 
-        // 🔥 CENTER MODEL (VERY IMPORTANT)
         Renderer[] renderers = model.GetComponentsInChildren<Renderer>();
-
         if (renderers.Length > 0)
         {
-            Bounds bounds = renderers[0].bounds;
-            foreach (Renderer r in renderers)
-                bounds.Encapsulate(r.bounds);
+            Bounds b = renderers[0].bounds;
+            foreach (Renderer r in renderers) b.Encapsulate(r.bounds);
 
-            Vector3 localCenter = pivot.transform.InverseTransformPoint(bounds.center);
-            model.transform.localPosition -= localCenter;
+            // centre horizontally and rest the bottom on the plane
+            model.transform.position += new Vector3(
+                position.x - b.center.x, position.y - b.min.y, position.z - b.center.z);
         }
-
-        // 🔥 APPLY SCALE
-        pivot.transform.localScale = scale;
-
-        syncedObject = pivot;
-
-        Debug.Log("✅ Client object perfectly synced");
+        return pivot;
     }
 
-    // =========================
-    // 🔥 MODEL SYNC
-    // =========================
-    void OnModelChanged(string oldModel, string newModel)
+    public void SetHostObject(GameObject pivot, string modelName)
     {
-        QRModelManager modelManager = GetComponent<QRModelManager>();
-
-        if (modelManager != null)
-        {
-            modelManager.SelectModel(newModel);
-        }
+        hostObject = pivot;
+        Publish(modelName);
     }
 
-    public void SendModelSelection(string modelName)
+    public void ClearHostObject()
+    {
+        hostObject = null;
+        if (isServer) placement = default;
+    }
+
+    void Update()
+    {
+        if (isServer && hostObject != null) Publish(placement.model);
+    }
+
+    void Publish(string modelName)
     {
         if (!isServer) return;
-
-        syncedModelName = modelName;
+        Transform t = hostObject.transform;
+        placement = new Placement
+        {
+            active = true, model = modelName,
+            position = t.position, rotation = t.rotation, scale = t.localScale
+        };
     }
 
-    public override void OnStartClient()
+    void OnPlacementChanged(Placement oldValue, Placement value)
     {
-        Debug.Log("✅ Client player initialized");
+        if (isServer) return; // the host already has its own object
+
+        if (!value.active || value.model != clientModel) DestroyClientObject();
+        if (!value.active) return;
+
+        if (clientObject == null)
+        {
+            GameObject prefab = Resources.Load<GameObject>(value.model);
+            if (prefab == null) { Debug.LogError("Model not found in Resources: " + value.model); return; }
+            clientObject = CreatePivot(prefab, value.position, value.rotation);
+            clientModel = value.model;
+        }
+
+        clientObject.transform.SetPositionAndRotation(value.position, value.rotation);
+        clientObject.transform.localScale = value.scale;
+    }
+
+    void DestroyClientObject()
+    {
+        if (clientObject != null) Destroy(clientObject);
+        clientObject = null;
+        clientModel = null;
+    }
+
+    public override void OnStopClient()
+    {
+        DestroyClientObject();
     }
 }

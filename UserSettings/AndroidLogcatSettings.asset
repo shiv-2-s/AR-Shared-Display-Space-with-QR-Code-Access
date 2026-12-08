@@ -1,9 +1,9 @@
 {
-    "m_SelectedDeviceId": "R9ZY706D0SX",
+    "m_SelectedDeviceId": "eab20a4f",
     "m_SelectedProcess": {
-        "deviceId": "R9ZY706D0SX",
+        "deviceId": "eab20a4f",
         "name": "com.DefaultCompany.TCERepo",
-        "processId": 15560,
+        "processId": 9835,
         "exited": false
     },
     "m_SelectedPriority": 0,
@@ -858,6 +858,12 @@
             "deviceId": "R9ZY706D0SX",
             "name": "com.DefaultCompany.TCERepo",
             "processId": 15560,
+            "exited": false
+        },
+        {
+            "deviceId": "eab20a4f",
+            "name": "com.DefaultCompany.TCERepo",
+            "processId": 9835,
             "exited": false
         }
     ],

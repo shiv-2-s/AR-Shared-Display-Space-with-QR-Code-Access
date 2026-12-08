@@ -1,10 +1,10 @@
-using TMPro;
 using Mirror;
+using TMPro;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.XR.ARFoundation;
-using Unity.Collections;
+using UnityEngine.XR.ARSubsystems;
 using ZXing;
-using System.Collections;
 
 public class QRScanner : MonoBehaviour
 {
@@ -14,138 +14,67 @@ public class QRScanner : MonoBehaviour
 
     private BarcodeReader reader;
     private Texture2D cameraTexture;
+    private bool hasScanned;
+    private bool clientShown;
+    private float nextScanTime;
 
-    private bool hasScanned = false;
-
-    void Start()
-    {
-        reader = new BarcodeReader();
-    }
+    void Awake() { reader = new BarcodeReader(); }
+    void OnEnable() { cameraManager.frameReceived += OnFrame; }
+    void OnDisable() { cameraManager.frameReceived -= OnFrame; }
 
     void Update()
     {
-        // 🔥 CLIENT: Hide scan UI when connected
-        if (NetworkClient.isConnected && !NetworkServer.active && !hasScanned)
+        bool isClientOnly = NetworkClient.isConnected && !NetworkServer.active;
+        if (isClientOnly && !clientShown)
         {
-            Debug.Log("📱 Client connected → hiding scan UI");
-
             scanFrame.SetActive(false);
             statusText.text = "Connected to Host";
-
-            hasScanned = true; // prevent scanning on client
         }
+        clientShown = isClientOnly;
     }
 
-    void OnEnable()
+    void OnFrame(ARCameraFrameEventArgs args)
     {
-        cameraManager.frameReceived += OnCameraFrameReceived;
-    }
+        if (!NetworkServer.active || hasScanned || NetworkClient.localPlayer == null) return;
+        if (Time.time < nextScanTime) return;
+        nextScanTime = Time.time + 0.25f; // decoding every frame is slow
 
-    void OnDisable()
-    {
-        cameraManager.frameReceived -= OnCameraFrameReceived;
-    }
+        if (!cameraManager.TryAcquireLatestCpuImage(out XRCpuImage image)) return;
 
-    void OnCameraFrameReceived(ARCameraFrameEventArgs args)
-    {
-        // 🔥 ONLY HOST scans QR
-        if (!NetworkServer.active) return;
-
-        if (hasScanned) return;
-
-        if (!cameraManager.TryAcquireLatestCpuImage(out var cpuImage))
-            return;
-
-        var conversionParams = new UnityEngine.XR.ARSubsystems.XRCpuImage.ConversionParams
+        using (image)
         {
-            inputRect = new RectInt(0, 0, cpuImage.width, cpuImage.height),
-            outputDimensions = new Vector2Int(cpuImage.width, cpuImage.height),
-            outputFormat = TextureFormat.RGBA32,
-            transformation = UnityEngine.XR.ARSubsystems.XRCpuImage.Transformation.MirrorY
-        };
+            var p = new XRCpuImage.ConversionParams(image, TextureFormat.RGBA32, XRCpuImage.Transformation.MirrorY);
+            if (cameraTexture == null || cameraTexture.width != image.width || cameraTexture.height != image.height)
+                cameraTexture = new Texture2D(image.width, image.height, TextureFormat.RGBA32, false);
 
-        int size = cpuImage.GetConvertedDataSize(conversionParams);
-        var buffer = new NativeArray<byte>(size, Allocator.Temp);
-
-        cpuImage.Convert(conversionParams, buffer);
-        cpuImage.Dispose();
-
-        if (cameraTexture == null)
-        {
-            cameraTexture = new Texture2D(cpuImage.width, cpuImage.height, TextureFormat.RGBA32, false);
-        }
-
-        cameraTexture.LoadRawTextureData(buffer);
-        cameraTexture.Apply();
-
-        buffer.Dispose();
-
-        Color32[] pixels = cameraTexture.GetPixels32();
-
-        var result = reader.Decode(pixels, cameraTexture.width, cameraTexture.height);
-
-        if (result != null)
-        {
-            hasScanned = true;
-
-            Debug.Log("📷 QR Found: " + result.Text);
-
-            statusText.text = "Loaded: " + result.Text;
-            scanFrame.SetActive(false);
-
-            // 🔥 Wait until NetworkPlayer is ready
-            StartCoroutine(SetModelWhenReady(result.Text));
-        }
-    }
-
-    // =========================
-    // 🔥 WAIT + SET + SEND MODEL
-    // =========================
-    IEnumerator SetModelWhenReady(string qrText)
-    {
-        QRModelManager modelManager = null;
-        QRNetworkSync net = null;
-
-        while (modelManager == null || net == null)
-        {
-            if (NetworkClient.localPlayer != null)
+            using (var buffer = new NativeArray<byte>(image.GetConvertedDataSize(p), Allocator.Temp))
             {
-                modelManager = NetworkClient.localPlayer.GetComponent<QRModelManager>();
-                net = NetworkClient.localPlayer.GetComponent<QRNetworkSync>();
+                image.Convert(p, buffer);
+                cameraTexture.LoadRawTextureData(buffer);
+                cameraTexture.Apply();
             }
-
-            yield return null;
         }
 
-        Debug.Log("✅ NetworkPlayer ready");
+        var result = reader.Decode(cameraTexture.GetPixels32(), cameraTexture.width, cameraTexture.height);
+        if (result == null) return;
 
-        // 🔥 HOST selects model
-        modelManager.SelectModel(qrText);
+        QRModelManager models = NetworkClient.localPlayer.GetComponent<QRModelManager>();
+        if (models == null || !models.SelectModel(result.Text))
+        {
+            statusText.text = "No model for QR: " + result.Text;
+            return;
+        }
 
-        // 🔥 SEND model to client
-        net.SendModelSelection(qrText);
-
-        Debug.Log("📡 Model sent to client: " + qrText);
+        hasScanned = true;
+        scanFrame.SetActive(false);
+        statusText.text = "Loaded: " + models.selectedModelName + " - tap a plane";
     }
 
-    // =========================
-    // 🔄 RESET
-    // =========================
     public void ResetScanner()
     {
         hasScanned = false;
-
-        // 🔥 HOST shows scanner
-        if (NetworkServer.active)
-        {
-            scanFrame.SetActive(true);
-            statusText.text = "Scan QR Code";
-        }
-        else
-        {
-            // 🔥 CLIENT stays connected UI
-            scanFrame.SetActive(false);
-            statusText.text = "Connected to Host";
-        }
+        bool isClientOnly = NetworkClient.isConnected && !NetworkServer.active;
+        scanFrame.SetActive(!isClientOnly);
+        statusText.text = isClientOnly ? "Connected to Host" : "Scan QR Code";
     }
 }

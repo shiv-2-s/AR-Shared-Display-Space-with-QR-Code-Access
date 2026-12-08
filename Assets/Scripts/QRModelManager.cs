@@ -1,69 +1,29 @@
-using UnityEngine;
 using Mirror;
+using UnityEngine;
 
 public class QRModelManager : NetworkBehaviour
 {
     public GameObject model1;
     public GameObject model2;
-
     public GameObject selectedModel;
+    public string selectedModelName;
 
-    public bool hasSpawned = false;
-
-    [SyncVar] public string selectedModelName; // 🔥 sync model name
-
-    // =========================
-    // 🔹 QR SELECT MODEL (HOST)
-    // =========================
-    public void SelectModel(string qrText)
+    // Called on the host. Returns false if the QR text is unknown or a prefab slot is empty.
+    public bool SelectModel(string qrText)
     {
-       Debug.Log("Selecting model for: " + qrText);
+        string name = qrText.Trim();
+        GameObject prefab = name == "Student_Model_1" ? model1
+                          : name == "Student_Model_2" ? model2 : null;
+        if (prefab == null) return false;
 
-        if (qrText == "Student_Model_1")
-        {
-            selectedModel = model1;
-            selectedModelName = "Student_Model_1";
-        }
-        else if (qrText == "Student_Model_2")
-        {
-            selectedModel = model2;
-            selectedModelName = "Student_Model_2";
-        }
-        Debug.Log("SelectedModel is now: " + selectedModel);
-
-        // 🔥 Send to clients
-        if (isServer)
-        {
-            RpcSyncModel(selectedModelName);
-        }
+        selectedModel = prefab;
+        selectedModelName = name;
+        return true;
     }
 
-    // =========================
-    // 🔹 CLIENT RECEIVES MODEL
-    // =========================
-    [ClientRpc]
-    void RpcSyncModel(string modelName)
-    {
-        selectedModelName = modelName;
-
-        if (modelName == "Student_Model_1")
-        {
-            selectedModel = model1;
-        }
-        else if (modelName == "Student_Model_2")
-        {
-            selectedModel = model2;
-        }
-
-        Debug.Log("📡 Model synced: " + modelName);
-    }
-
-    // =========================
-    // 🔄 RESET
-    // =========================
     public void ResetTracking()
-{
-    selectedModel = null;
-    hasSpawned = false;
-}
+    {
+        selectedModel = null;
+        selectedModelName = "";
+    }
 }
